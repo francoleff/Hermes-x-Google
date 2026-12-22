@@ -156,23 +156,48 @@ def _parts(payload: dict) -> Iterable[dict]:
             yield from _parts(child)
 
 
+# Some senders put raw HTML in the text/plain part. Only a part that *starts* as markup counts, so
+# plain text that mentions a tag, or opens with an <address> or <link>, is left alone.
+_MARKUP_START = re.compile(
+    r"[\s\ufeff]*<(?:!doctype|!--|/?(?:html|head|body|title|style|meta|table|tr|td|div|p|span|br|center|font|img|ul|h[1-6])\b)",
+    re.I,
+)
+
+
+def _collect_body(part: dict, plain: list[str], rich: list[str]) -> None:
+    mime = str(part.get("mimeType") or "")
+    data = ((part.get("body") or {}).get("data")) or ""
+    if data and mime == "text/plain":
+        plain.append(_b64(data))
+    elif data and mime == "text/html":
+        rich.append(html_to_text(_b64(data)))
+    children = [child for child in part.get("parts") or [] if isinstance(child, dict)]
+    if mime != "multipart/alternative":
+        for child in children:
+            _collect_body(child, plain, rich)
+        return
+    # The children are versions of one text: use the HTML when the plain version is blank or markup.
+    own_plain: list[str] = []
+    own_rich: list[str] = []
+    for child in children:
+        _collect_body(child, own_plain, own_rich)
+    usable = [text for text in own_plain if text.strip() and not _MARKUP_START.match(text)]
+    if own_plain and not usable and any(text.strip() for text in own_rich):
+        plain.extend(own_rich)
+    else:
+        plain.extend(own_plain)
+        rich.extend(own_rich)
+
+
 def extract_body(payload: dict) -> str:
-    """Best-effort readable body: text/plain first, then stripped HTML."""
+    """Best-effort readable body: usable text/plain first, then stripped HTML."""
     plain: list[str] = []
     rich: list[str] = []
-    for part in _parts(payload or {}):
-        mime = str(part.get("mimeType") or "")
-        data = ((part.get("body") or {}).get("data")) or ""
-        if not data:
-            continue
-        if mime == "text/plain":
-            plain.append(_b64(data))
-        elif mime == "text/html":
-            rich.append(html_to_text(_b64(data)))
-    if plain:
-        return _truncate("\n".join(chunk.strip() for chunk in plain if chunk.strip()))
-    if rich:
-        return _truncate("\n".join(chunk.strip() for chunk in rich if chunk.strip()))
+    _collect_body(payload or {}, plain, rich)
+    for chunks in (plain, rich):
+        text = "\n".join(chunk.strip() for chunk in chunks if chunk.strip())
+        if text:
+            return _truncate(text)
     return ""
 
 
