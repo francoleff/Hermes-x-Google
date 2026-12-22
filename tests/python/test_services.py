@@ -260,6 +260,56 @@ def test_gmail_body_prefers_plain_text_and_strips_html(google):
     assert services.extract_body(html_only) == "Hello there"
 
 
+def _part(mime: str, text: str) -> dict:
+    return {"mimeType": mime, "body": {"data": base64.urlsafe_b64encode(text.encode()).decode()}}
+
+
+def _alternative(*parts: dict) -> dict:
+    return {"mimeType": "multipart/alternative", "parts": list(parts)}
+
+
+HTML_BODY = "<html><body><p>Your code is <b>4821</b></p></body></html>"
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        "<html><body><table><tr><td>Code: @PCODE</td></tr></table></body></html>",
+        "<!DOCTYPE html>\n<p>Dear @PNAME</p>",
+        "  <div>Code: @PCODE</div>",
+        "\ufeff<h1>@PNAME</h1>",
+        " \r\n\t",
+    ],
+)
+def test_gmail_body_uses_html_when_the_plain_alternative_is_unusable(plain):
+    payload = _alternative(_part("text/plain", plain), _part("text/html", HTML_BODY))
+    assert services.extract_body(payload) == "Your code is 4821"
+
+
+def test_gmail_body_uses_html_beside_an_unrelated_plain_part():
+    alternative = _alternative(_part("text/plain", "<p>@PNAME</p>"), _part("text/html", HTML_BODY))
+    payload = {"mimeType": "multipart/mixed", "parts": [alternative, _part("text/plain", "List footer")]}
+    assert services.extract_body(payload) == "Your code is 4821\nList footer"
+
+
+@pytest.mark.parametrize(
+    "plain", ["Wrap it in <div>...</div> and reload", "<https://example.com/reset> to reset", "<ana@example.com> wrote:"]
+)
+def test_gmail_body_keeps_plain_text_that_only_mentions_markup(plain):
+    payload = _alternative(_part("text/plain", plain), _part("text/html", HTML_BODY))
+    assert services.extract_body(payload) == plain
+
+
+def test_gmail_body_keeps_every_html_part_when_there_is_no_plain_text():
+    forwarded = {"mimeType": "message/rfc822", "parts": [_part("text/html", HTML_BODY)]}
+    payload = {"mimeType": "multipart/mixed", "parts": [_alternative(_part("text/html", "<p>See below</p>")), forwarded]}
+    assert services.extract_body(payload) == "See below\nYour code is 4821"
+
+
+def test_gmail_body_reads_markup_as_text_when_there_is_no_html_part():
+    assert services.extract_body(_part("text/plain", "<p>Hello</p>")) == "<p>Hello</p>"
+
+
 # ── Drive ────────────────────────────────────────────────────────────────────
 
 
